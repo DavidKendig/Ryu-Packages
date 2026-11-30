@@ -1,0 +1,7 @@
+# PdfCraft, one of the Craft Apps (github.com/storytold).
+pkgname=pdfcraft
+short_desc="PdfCraft: Read, organize, combine, split and secure PDFs"
+homepage=https://github.com/storytold/pdfcraft
+license="MIT OR Apache-2.0"
+github=storytold/pdfcraft
+style=craft

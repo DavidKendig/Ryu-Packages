@@ -1,0 +1,7 @@
+# PhotoCraft, one of the Craft Apps (github.com/storytold).
+pkgname=photocraft
+short_desc="PhotoCraft: Edit photos and layered PSD documents"
+homepage=https://github.com/storytold/photocraft
+license="MIT OR Apache-2.0"
+github=storytold/photocraft
+style=craft

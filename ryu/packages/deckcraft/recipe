@@ -1,0 +1,7 @@
+# DeckCraft, one of the Craft Apps (github.com/storytold).
+pkgname=deckcraft
+short_desc="DeckCraft: Create and present slide decks"
+homepage=https://github.com/storytold/deckcraft
+license="MIT OR Apache-2.0"
+github=storytold/deckcraft
+style=craft

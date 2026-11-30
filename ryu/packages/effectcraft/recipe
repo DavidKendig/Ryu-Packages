@@ -1,0 +1,7 @@
+# EffectCraft, one of the Craft Apps (github.com/storytold).
+pkgname=effectcraft
+short_desc="EffectCraft: Motion graphics and visual effects compositor"
+homepage=https://github.com/storytold/effectcraft
+license="MIT OR Apache-2.0"
+github=storytold/effectcraft
+style=craft

@@ -1,0 +1,7 @@
+# VectorCraft, one of the Craft Apps (github.com/storytold).
+pkgname=vectorcraft
+short_desc="VectorCraft: Draw and edit vector illustrations, SVG and PDF"
+homepage=https://github.com/storytold/vectorcraft
+license="MIT OR Apache-2.0"
+github=storytold/vectorcraft
+style=craft

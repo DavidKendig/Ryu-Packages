@@ -1,0 +1,4 @@
+# ryu-repo and the recipes run on Linux (in WSL from this checkout), so keep LF line endings even
+# in a Windows checkout (a CRLF in a shell script's #! line breaks it).
+* text=auto eol=lf
+*.png binary

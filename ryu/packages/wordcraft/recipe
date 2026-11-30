@@ -1,0 +1,7 @@
+# WordCraft, one of the Craft Apps (github.com/storytold).
+pkgname=wordcraft
+short_desc="WordCraft: Write and design documents; open and save Word files"
+homepage=https://github.com/storytold/wordcraft
+license="MIT OR Apache-2.0"
+github=storytold/wordcraft
+style=craft

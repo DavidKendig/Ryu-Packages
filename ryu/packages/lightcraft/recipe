@@ -1,0 +1,7 @@
+# LightCraft, one of the Craft Apps (github.com/storytold).
+pkgname=lightcraft
+short_desc="LightCraft: Organise photos and develop raw files, non-destructively"
+homepage=https://github.com/storytold/lightcraft
+license="MIT OR Apache-2.0"
+github=storytold/lightcraft
+style=craft

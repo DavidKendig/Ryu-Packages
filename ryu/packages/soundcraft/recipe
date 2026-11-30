@@ -1,0 +1,7 @@
+# SoundCraft, one of the Craft Apps (github.com/storytold).
+pkgname=soundcraft
+short_desc="SoundCraft: Record, edit and mix audio and MIDI"
+homepage=https://github.com/storytold/soundcraft
+license="MIT OR Apache-2.0"
+github=storytold/soundcraft
+style=craft

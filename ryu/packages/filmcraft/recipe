@@ -1,0 +1,7 @@
+# FilmCraft, one of the Craft Apps (github.com/storytold).
+pkgname=filmcraft
+short_desc="FilmCraft: Edit video, color and sound"
+homepage=https://github.com/storytold/filmcraft
+license="MIT OR Apache-2.0"
+github=storytold/filmcraft
+style=craft

@@ -1,0 +1,7 @@
+# CADCraft, one of the Craft Apps (github.com/storytold).
+pkgname=cadcraft
+short_desc="CADCraft: Draft, dimension and plot 2D drawings; open DXF and DWG files"
+homepage=https://github.com/storytold/cadcraft
+license="MIT OR Apache-2.0"
+github=storytold/cadcraft
+style=craft

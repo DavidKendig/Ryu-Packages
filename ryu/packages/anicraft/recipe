@@ -1,0 +1,7 @@
+# AniCraft, one of the Craft Apps (github.com/storytold).
+pkgname=anicraft
+short_desc="AniCraft: Draw and animate 2D vector art on a timeline"
+homepage=https://github.com/storytold/anicraft
+license="MIT OR Apache-2.0"
+github=storytold/anicraft
+style=craft

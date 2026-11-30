@@ -1,0 +1,7 @@
+# MaterialCraft, one of the Craft Apps (github.com/storytold).
+pkgname=materialcraft
+short_desc="MaterialCraft: Design procedural PBR materials with node graphs"
+homepage=https://github.com/storytold/materialcraft
+license="MIT OR Apache-2.0"
+github=storytold/materialcraft
+style=craft

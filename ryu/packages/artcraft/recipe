@@ -1,0 +1,8 @@
+# ArtCraft Studio, one of the Craft Apps (github.com/storytold).
+pkgname=artcraft
+short_desc="ArtCraft Studio: AI image and video creation"
+homepage=https://github.com/storytold/artcraft
+license="MIT OR Apache-2.0"
+github=storytold/artcraft
+style=craft
+# The ArtCraft release has no license files; files/ supplies its NOTICE and the Apache-2.0 text.

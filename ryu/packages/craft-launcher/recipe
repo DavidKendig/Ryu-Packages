@@ -1,0 +1,7 @@
+# ArtCraft Launcher, one of the Craft Apps (github.com/storytold).
+pkgname=craft-launcher
+short_desc="ArtCraft Launcher: Install, update and launch the Craft App Suite"
+homepage=https://github.com/storytold/craft-launcher
+license="MIT OR Apache-2.0"
+github=storytold/craft-launcher
+style=craft

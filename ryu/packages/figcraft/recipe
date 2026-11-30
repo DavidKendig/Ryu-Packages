@@ -1,0 +1,7 @@
+# FigCraft, one of the Craft Apps (github.com/storytold).
+pkgname=figcraft
+short_desc="FigCraft: Design and prototype user interfaces"
+homepage=https://github.com/storytold/figcraft
+license="MIT OR Apache-2.0"
+github=storytold/figcraft
+style=craft

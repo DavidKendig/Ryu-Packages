@@ -1,0 +1,325 @@
+#!/bin/bash
+# ryu-repo: builds the Ryū package repository, the software Ryū OS offers on top of Void Linux.
+#
+# Each package has a recipe in packages/<name>/recipe. A recipe says where the software comes
+# from (usually the latest release of a GitHub repository) and how to lay it out. ryu-repo turns
+# that into an ordinary xbps package with xbps-create, works out which Void packages it depends
+# on from the libraries its programs load, and collects the packages into a signed xbps
+# repository in out/repo. That folder can be served from any static web host. Ryū OS's `ryu`
+# command and xbps use it after Void's own repository, so Void's packages always come first.
+#
+#   ryu-repo build [-f] [NAME...]   build packages whose release is newer than the repository's
+#                                   (-f: rebuild anyway). With no names, every recipe.
+#   ryu-repo index                  index out/repo, drop old versions, and sign (if keyed)
+#   ryu-repo list                   each recipe with its version in the repository
+#   ryu-repo keygen                 make the signing key (once) and export its public half
+#   ryu-repo publish                upload out/repo to the GitHub release named in ryu-repo.conf
+#
+# Runs as root on Void Linux (or anywhere with xbps, curl, jq, python3 and binutils).
+set -Eeuo pipefail
+export LC_ALL=C
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+. "$HERE/ryu-repo.conf"
+REPO="$OUT/repo"           # the xbps repository: <pkg>.xbps files, their signatures, repodata
+CACHE="$OUT/cache"         # downloaded releases
+WORKDIR="$OUT/work"        # per-package staging
+VOIDROOT="$OUT/void-root"  # a scratch xbps root holding Void's package index, for lookups
+
+c_b=$'\e[1m' c_g=$'\e[32m' c_r=$'\e[1;31m' c_y=$'\e[33m' c_off=$'\e[0m'
+[ -t 1 ] || { c_b='' c_g='' c_r='' c_y='' c_off=''; }
+log()  { printf '%s==>%s %s\n' "$c_b" "$c_off" "$*"; }
+info() { printf '    %s\n' "$*"; }
+warn() { printf '    %sWARNING:%s %s\n' "$c_y" "$c_off" "$*" >&2; }
+die()  { printf '%sERROR:%s %s\n' "$c_r" "$c_off" "$*" >&2; exit 1; }
+
+recipes() {  # all recipe names, or check the given ones
+    if [ $# -eq 0 ]; then
+        for r in "$HERE"/packages/*/recipe; do basename "$(dirname "$r")"; done
+    else
+        for n in "$@"; do [ -f "$HERE/packages/$n/recipe" ] || die "no recipe: packages/$n/recipe"; echo "$n"; done
+    fi
+}
+
+# ---- Void's package index ------------------------------------------------------------------
+void_index() {  # download Void's current index into the scratch root (once per run)
+    [ -n "${VOID_INDEX:-}" ] && return
+    mkdir -p "$VOIDROOT/var/db/xbps/keys"
+    # Trust the Void keys this host already trusts, rather than accepting a key blindly.
+    cp -n /var/db/xbps/keys/*.plist "$VOIDROOT/var/db/xbps/keys/" 2>/dev/null ||
+        [ -n "$(ls "$VOIDROOT/var/db/xbps/keys" 2>/dev/null)" ] || die "no trusted Void keys in /var/db/xbps/keys"
+    xbps-install -r "$VOIDROOT" -i -R "$VOID_REPO" -S >"$OUT/void-sync.log" 2>&1 ||
+        { tail -5 "$OUT/void-sync.log" >&2; die "could not download Void's package index from $VOID_REPO"; }
+    VOID_INDEX="$(ls "$VOIDROOT"/var/db/xbps/*/"$ARCH"-repodata 2>/dev/null | head -n 1)"
+    [ -n "$VOID_INDEX" ] || die "Void's package index was not downloaded"
+}
+
+# void_lookup pkg NAME     -> prints NAME if Void has a package by that name
+# void_lookup libs SONAME… -> prints "SONAME PACKAGE" (PACKAGE is "-" when no Void package has it)
+void_lookup() {
+    tar -xOf "$VOID_INDEX" index.plist | python3 -c '
+import io, plistlib, sys
+idx = plistlib.load(io.BytesIO(sys.stdin.buffer.read()))
+mode, args = sys.argv[1], sys.argv[2:]
+if mode == "pkg":
+    for a in args:
+        if a in idx: print(a)
+else:
+    have = {}
+    for name in sorted(idx):
+        for so in idx[name].get("shlib-provides", []):
+            have.setdefault(so, name)
+    for so in args:
+        print(so, have.get(so, "-"))
+' "$@"
+}
+
+# ---- release sources -----------------------------------------------------------------------
+gh_api() {
+    local auth=()
+    [ -n "${GITHUB_TOKEN:-}" ] && auth=(-H "Authorization: Bearer $GITHUB_TOKEN")
+    curl -fsSL "${auth[@]}" -H "Accept: application/vnd.github+json" "https://api.github.com/$1"
+}
+
+# Version from a release tag: "v0.22.0" and "artcraft-v0.41.1" give 0.22.0 and 0.41.1.
+# xbps versions can't contain "-", so "1.0-beta" becomes 1.0.beta.
+tag_version() { { grep -oE '[0-9]+(\.[0-9]+)*([.+~-]?[A-Za-z0-9]+)*' <<<"$1" || true; } | head -n 1 | tr '+~-' '...'; }
+
+# Sets TAG, VERSION, URL and ASSET for the recipe's release.
+resolve_release() {
+    if [ -n "${url:-}" ]; then  # pinned in the recipe
+        [ -n "${version:-}" ] || die "$pkgname: a recipe with url= also needs version="
+        TAG="$version" VERSION="$version" URL="$url" ASSET="${url##*/}"
+        return
+    fi
+    [ -n "${github:-}" ] || die "$pkgname: the recipe needs github= (or url= and version=)"
+    local json
+    json="$(gh_api "repos/$github/releases/latest")" || die "$pkgname: GitHub API request failed for $github"
+    TAG="$(jq -r .tag_name <<<"$json")"
+    URL="$(jq -r --arg re "$asset" --arg ex "${asset_exclude:-^$}" \
+        '[.assets[] | select(.name|test($re)) | select(.name|test($ex)|not)][0].browser_download_url // empty' <<<"$json")"
+    [ -n "$URL" ] || die "$pkgname: release $TAG of $github has no file matching /$asset/"
+    ASSET="${URL##*/}"
+    VERSION="${version:-$(tag_version "$TAG")}"
+    [ -n "$VERSION" ] || die "$pkgname: no version number in tag $TAG (set version= in the recipe)"
+}
+
+fetch() {  # fetch URL FILE (kept in the cache)
+    [ -s "$2" ] && return 0
+    info "downloading ${2##*/}"
+    # GitHub's download servers sometimes reset an HTTP/2 stream: retry on any error.
+    curl -fL --retry 5 --retry-delay 3 --retry-all-errors -sS -o "$2.part" "$1"
+    mv "$2.part" "$2"
+}
+
+# ---- styles: how a release is laid out on the system ---------------------------------------
+# A style (or a recipe's own do_install) fills $DESTDIR from the downloaded file $SRCFILE.
+
+# craft: a Craft App (github.com/storytold) release tarball: bin/, share/{applications,icons,
+# metainfo,mime,doc}. The app goes to /opt/craft/<name>, as in the Ryū OS image; its programs
+# are linked into /usr/bin and its desktop files, icons and MIME types copied into /usr/share.
+style_craft() {
+    local app="$DESTDIR/opt/craft/$pkgname" b d
+    mkdir -p "$app" "$DESTDIR/usr/bin"
+    tar -C "$app" --strip-components=1 --no-same-owner -xzf "$SRCFILE"
+    for b in "$app"/bin/*; do
+        [ -f "$b" ] && [ -x "$b" ] && ln -s "/opt/craft/$pkgname/bin/${b##*/}" "$DESTDIR/usr/bin/${b##*/}"
+    done
+    for d in applications icons metainfo mime; do
+        [ -d "$app/share/$d" ] && mkdir -p "$DESTDIR/usr/share/$d" && cp -a "$app/share/$d/." "$DESTDIR/usr/share/$d/"
+    done
+    if [ -d "$app/share/doc" ]; then  # the license texts and notices; the README is not needed
+        mkdir -p "$DESTDIR/usr/share/licenses/$pkgname"
+        find "$app/share/doc" -type f ! -iname 'README*' -exec cp {} "$DESTDIR/usr/share/licenses/$pkgname/" \;
+        rm -rf "$app/share/doc"
+    fi
+    if [ -d "$DESTDIR/usr/share/mime/packages" ]; then  # register the app's file types
+        printf '#!/bin/sh\n[ "$1" = post ] && command -v update-mime-database >/dev/null && update-mime-database usr/share/mime\nexit 0\n' \
+            >"$DESTDIR/INSTALL"
+        cp "$DESTDIR/INSTALL" "$DESTDIR/REMOVE"
+    fi
+}
+craft_defaults() { asset="${asset:--linux-x86_64\.tar\.gz$}" asset_exclude="${asset_exclude:--(cli|server)-}"; }
+
+# ---- dependencies --------------------------------------------------------------------------
+# The Void packages that provide the shared libraries the package's programs load. Libraries
+# the package ships itself (anywhere in its tree) don't count.
+auto_depends() {
+    local f needed bundled so pkg found missing=()
+    needed="$(find "$DESTDIR" -type f -print0 | while IFS= read -r -d '' f; do
+        [ "$(head -c 4 "$f" 2>/dev/null | od -An -c | tr -d ' ')" = '177ELF' ] || continue
+        readelf -d "$f" 2>/dev/null | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p'
+    done | sort -u)"
+    [ -n "$needed" ] || return 0
+    bundled="$(find "$DESTDIR" \( -type f -o -type l \) -printf '%f\n' | sort -u)"
+    needed="$(comm -23 <(echo "$needed") <(echo "$bundled"))"
+    [ -n "$needed" ] || return 0
+    found="$(void_lookup libs $needed)"
+    while read -r so pkg; do
+        if [ "$pkg" = - ]; then
+            grep -qxF "$so" <<<"${ignore_libs// /$'\n'}" || missing+=("$so")
+        else
+            echo "$pkg"
+        fi
+    done <<<"$found"
+    [ ${#missing[@]} -eq 0 ] ||
+        die "$pkgname: no Void package provides ${missing[*]} (add the package to depends=, or the library to ignore_libs=)"
+}
+
+# ---- build ---------------------------------------------------------------------------------
+build_one() (  # in a subshell, so one recipe's variables never leak into the next
+    pkgname='' short_desc='' homepage='' license='' github='' asset='' asset_exclude='' url='' version=''
+    style='' depends='' ignore_libs='' revision=1
+    . "$HERE/packages/$1/recipe"
+    [ "$pkgname" = "$1" ] || die "packages/$1/recipe: pkgname is '$pkgname', not '$1'"
+    [ -n "$short_desc" ] || die "$pkgname: short_desc= is missing"
+    [ ${#short_desc} -le 80 ] || die "$pkgname: short_desc is longer than 80 characters"
+    [ -n "$license" ] || die "$pkgname: license= is missing"
+    [ "$style" = craft ] && craft_defaults
+    [ -n "$asset" ] || [ -n "$url" ] || die "$pkgname: asset= (which release file) is missing"
+
+    # A Ryū package named like a Void package would never be installed: Void's always wins.
+    [ -z "$(void_lookup pkg "$pkgname")" ] || die "$pkgname: Void already has a package with this name; rename the recipe"
+
+    resolve_release
+    local pkgver="$pkgname-${VERSION}_$revision"
+    if [ -f "$REPO/$pkgver.$ARCH.xbps" ] && [ -z "$FORCE" ]; then
+        info "$pkgver: up to date"; return 0
+    fi
+    log "$pkgver (${github:-$url} $TAG)"
+    mkdir -p "$CACHE/$pkgname" "$REPO"
+    SRCFILE="$CACHE/$pkgname/$ASSET"
+    fetch "$URL" "$SRCFILE"
+    DESTDIR="$WORKDIR/$pkgname"
+    rm -rf "$DESTDIR"; mkdir -p "$DESTDIR"
+    if declare -F do_install >/dev/null; then do_install
+    elif [ -n "$style" ]; then declare -F "style_$style" >/dev/null || die "$pkgname: unknown style '$style'"; "style_$style"
+    else die "$pkgname: the recipe needs style= or a do_install function"; fi
+    if [ -d "$HERE/packages/$pkgname/files" ]; then  # extra files from the recipe, e.g. licenses
+        mkdir -p "$DESTDIR/usr/share/licenses/$pkgname"
+        cp -a "$HERE/packages/$pkgname/files/." "$DESTDIR/usr/share/licenses/$pkgname/"
+    fi
+
+    local deps d auto
+    auto="$(auto_depends)"
+    deps="$( { [ -n "$auto" ] && echo "$auto"; for d in $depends; do echo "$d"; done; } | sort -u | sed 's/$/>=0/' | tr '\n' ' ')"
+    info "depends: ${deps:-(none)}"
+    rm -f "$REPO/$pkgver.$ARCH.xbps" "$REPO/$pkgver.$ARCH.xbps.sig2"
+    (cd "$REPO" && xbps-create -q -A "$ARCH" -n "$pkgver" -s "$short_desc" -H "$homepage" -l "$license" \
+        -m "$MAINTAINER" -B "ryu-repo" -D "$deps" --compression zstd "$DESTDIR") ||
+        die "$pkgname: xbps-create failed"
+    rm -rf "$DESTDIR"
+    info "$c_g$pkgver.$ARCH.xbps$c_off: $(du -h "$REPO/$pkgver.$ARCH.xbps" | cut -f1)"
+)
+
+index() {
+    log "Indexing $REPO"
+    shopt -s nullglob
+    local pkgs=("$REPO"/*.xbps) s
+    [ ${#pkgs[@]} -gt 0 ] || die "no packages in $REPO (run ryu-repo build)"
+    local out
+    out="$(xbps-rindex -a "${pkgs[@]}" 2>&1)" || { echo "$out" >&2; die "xbps-rindex could not index the packages"; }
+    xbps-rindex -r "$REPO" >/dev/null     # delete the files of versions a newer one replaced
+    xbps-rindex -c "$REPO" >/dev/null     # and drop index entries whose file is gone
+    pkgs=("$REPO"/*.xbps)
+    for s in "$REPO"/*.sig2; do [ -f "${s%.sig2}" ] || rm -f "$s"; done  # signatures of deleted packages
+    if [ -f "$SIGNING_KEY" ]; then
+        xbps-rindex -s --signedby "$SIGNED_BY" --privkey "$SIGNING_KEY" "$REPO" >/dev/null
+        # Sign every package again, not only new ones: after a key change, old signatures
+        # would no longer match the key in the index and xbps would refuse those packages.
+        xbps-rindex -S --privkey "$SIGNING_KEY" "${pkgs[@]}" >/dev/null
+        info "signed with $SIGNING_KEY"
+    else
+        warn "no signing key at $SIGNING_KEY: the repository is unsigned (fine for local tests;"
+        warn "xbps refuses unsigned remote repositories). Make one with: ryu-repo keygen"
+    fi
+    info "$(ls "$REPO"/*.xbps | wc -l) packages, $(du -sh "$REPO" | cut -f1)"
+}
+
+keygen() {
+    if [ -f "$SIGNING_KEY" ]; then
+        info "signing key already exists: $SIGNING_KEY"
+    else
+        mkdir -p "$(dirname "$SIGNING_KEY")"
+        (umask 077; openssl genrsa -out "$SIGNING_KEY" 4096 2>/dev/null) || die "openssl genrsa failed"
+        log "Made the signing key $SIGNING_KEY"
+        info "Keep it private and back it up: every Ryū OS system trusts it, and a lost key"
+        info "means shipping a new public key in a new ISO."
+    fi
+    # Export the public half the way xbps stores it: sign a throwaway repository, let a scratch
+    # xbps root trust it, and copy that root's key file into keys/.
+    local t="$OUT/keytest" pk
+    rm -rf "$t"; mkdir -p "$t/repo" "$t/root/var/db/xbps/keys" "$t/pkg"
+    (cd "$t/repo" && xbps-create -q -A noarch -n "ryu-keytest-1_1" -s "key test" "$t/pkg")
+    xbps-rindex -a "$t"/repo/*.xbps >/dev/null
+    xbps-rindex -s --signedby "$SIGNED_BY" --privkey "$SIGNING_KEY" "$t/repo" >/dev/null
+    xbps-rindex -S --privkey "$SIGNING_KEY" "$t"/repo/*.xbps >/dev/null
+    python3 -m http.server -b 127.0.0.1 -d "$t/repo" 18734 >/dev/null 2>&1 &
+    local srv=$!
+    sleep 1
+    # -y does not answer xbps's "import this public key?" question; yes does.
+    yes | xbps-install -r "$t/root" -i -R "http://127.0.0.1:18734" -S >"$t/sync.log" 2>&1 || true
+    kill "$srv" 2>/dev/null || true
+    pk="$(ls "$t/root/var/db/xbps/keys/"*.plist 2>/dev/null | head -n 1)"
+    [ -n "$pk" ] || { cat "$t/sync.log" >&2; die "could not export the public key"; }
+    # xbps names a key file after the key's fingerprint (aa:bb:….plist). Windows can't keep ":"
+    # in a file name, so keys/ uses "-" instead; Ryū OS's build turns it back into ":".
+    local name
+    name="$(basename "$pk" | tr ':' '-')"
+    mkdir -p "$KEYS_DIR"
+    rm -f "$KEYS_DIR"/*.plist
+    cp "$pk" "$KEYS_DIR/$name"
+    rm -rf "$t"
+    info "public key: $KEYS_DIR/$name (Ryū OS installs it in /var/db/xbps/keys as ${pk##*/})"
+}
+
+list() {
+    local n cur
+    printf '%-18s %s\n' PACKAGE "IN THE REPOSITORY"
+    for n in $(recipes); do
+        cur="$( { ls "$REPO"/"$n"-[0-9]*."$ARCH".xbps 2>/dev/null || true; } |
+            sed "s|.*/$n-||; s|\.$ARCH\.xbps$||" | sort -V | tail -n 1)"
+        printf '%-18s %s\n' "$n" "${cur:--}"
+    done
+}
+
+publish() {
+    command -v gh >/dev/null || die "publish needs the GitHub CLI (gh)"
+    [ -f "$REPO/$ARCH-repodata" ] || die "no repository to publish (run ryu-repo build)"
+    [ -f "$SIGNING_KEY" ] || die "the repository must be signed before publishing (ryu-repo keygen, then ryu-repo index)"
+    log "Publishing $REPO to github.com/$PUBLISH_REPO, release $PUBLISH_TAG"
+    gh release view "$PUBLISH_TAG" -R "$PUBLISH_REPO" >/dev/null 2>&1 ||
+        gh release create "$PUBLISH_TAG" -R "$PUBLISH_REPO" --title "Ryū repository ($ARCH)" \
+            --notes "The Ryū OS package repository. xbps reads it from this release's download URL." >/dev/null
+    gh release upload "$PUBLISH_TAG" -R "$PUBLISH_REPO" --clobber "$REPO"/*.xbps "$REPO"/*.sig2 "$REPO/$ARCH-repodata"
+    # Delete release files that are no longer in the repository (replaced versions).
+    local have a
+    have="$(cd "$REPO" && ls)"
+    gh release view "$PUBLISH_TAG" -R "$PUBLISH_REPO" --json assets --jq '.assets[].name' | while read -r a; do
+        grep -qxF "$a" <<<"$have" || gh release delete-asset "$PUBLISH_TAG" "$a" -R "$PUBLISH_REPO" -y
+    done
+    info "repository URL: https://github.com/$PUBLISH_REPO/releases/download/$PUBLISH_TAG"
+}
+
+cmd="${1:-help}"; [ $# -gt 0 ] && shift
+case "$cmd" in
+build)
+    export FORCE=''
+    [ "${1:-}" = -f ] && { FORCE=1; shift; }
+    [ "$(id -u)" -eq 0 ] || die "run ryu-repo build as root (packaged files must belong to root)"
+    names="$(recipes "$@")"
+    mkdir -p "$OUT"
+    void_index; export VOID_INDEX
+    failed=()
+    # Each package builds in its own process: a broken recipe stops only itself.
+    for n in $names; do bash "$HERE/ryu-repo" __build "$n" || failed+=("$n"); done
+    index
+    [ ${#failed[@]} -eq 0 ] || die "these packages failed to build: ${failed[*]}"
+    ;;
+__build) build_one "$1" ;;
+index) index ;;
+list) list ;;
+keygen) keygen ;;
+publish) publish ;;
+help|-h|--help) sed -n '2,/^set -E/p' "$0" | sed '$d; s/^# \{0,1\}//' ;;
+*) die "unknown command: $cmd (see ryu-repo help)" ;;
+esac

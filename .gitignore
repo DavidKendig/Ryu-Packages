@@ -18,6 +18,8 @@
 !/etc
 !/srcpkgs
 !/xbps-src
+# Ryū OS: the Ryū package repository tools and recipes (see ryu/README.md)
+!/ryu
 etc/conf
 etc/conf.*
 etc/virtual

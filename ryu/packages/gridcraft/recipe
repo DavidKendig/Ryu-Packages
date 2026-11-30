@@ -1,0 +1,7 @@
+# GridCraft, one of the Craft Apps (github.com/storytold).
+pkgname=gridcraft
+short_desc="GridCraft: Calculate, analyse and chart data in workbooks"
+homepage=https://github.com/storytold/gridcraft
+license="MIT OR Apache-2.0"
+github=storytold/gridcraft
+style=craft

@@ -1,0 +1,7 @@
+# DesignCraft, one of the Craft Apps (github.com/storytold).
+pkgname=designcraft
+short_desc="DesignCraft: Lay out magazines, books and print documents"
+homepage=https://github.com/storytold/designcraft
+license="MIT OR Apache-2.0"
+github=storytold/designcraft
+style=craft

@@ -1,0 +1,7 @@
+# TextureCraft, one of the Craft Apps (github.com/storytold).
+pkgname=texturecraft
+short_desc="TextureCraft: Paint PBR textures directly on 3D meshes"
+homepage=https://github.com/storytold/texturecraft
+license="MIT OR Apache-2.0"
+github=storytold/texturecraft
+style=craft
