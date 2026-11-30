@@ -1,0 +1,17 @@
+# Verso, the editor for code, notes and git (github.com/DavidKendig/Verso), built from source.
+pkgname=verso
+short_desc="Verso: an editor for code, notes and git, in the style of Sublime Text"
+homepage=https://github.com/DavidKendig/Verso
+license="Apache-2.0"
+github=DavidKendig/Verso
+# Verso has no releases yet: follow master. The version is VERSO_VERSION plus the commit time.
+branch=master
+version_file=CMakeLists.txt
+version_sed='s/^set(VERSO_VERSION "\([0-9.]*\)").*/\1/p'
+style=cmake
+make_targets="verso verso-mcp"
+makedepends="wayland-devel wayland-protocols libxkbcommon-devel cairo-devel pango-devel fontconfig-devel
+    glib-devel gdk-pixbuf-devel librsvg-devel libcurl-devel"
+# Programs Verso runs: git for its git mode, pdftoppm (poppler-utils) to show PDFs. Its open and
+# save dialogs use ryu-picker, which comes with Ryū OS (DragonGlass), or zenity.
+depends="git poppler-utils"

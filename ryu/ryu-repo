@@ -92,6 +92,7 @@ resolve_release() {
         return
     fi
     [ -n "${github:-}" ] || die "$pkgname: the recipe needs github= (or url= and version=)"
+    [ -z "${branch:-}" ] || { resolve_branch; return; }
     local json
     json="$(gh_api "repos/$github/releases/latest")" || die "$pkgname: GitHub API request failed for $github"
     TAG="$(jq -r .tag_name <<<"$json")"
@@ -101,6 +102,26 @@ resolve_release() {
     ASSET="${URL##*/}"
     VERSION="${version:-$(tag_version "$TAG")}"
     [ -n "$VERSION" ] || die "$pkgname: no version number in tag $TAG (set version= in the recipe)"
+}
+
+# branch=NAME: build the branch's newest commit, for projects without releases. The version is
+# the project's own (read from version_file with the sed expression version_sed, at that commit)
+# followed by the commit time, YYYYMMDDHHMM, so every new commit is an update xbps will take.
+resolve_branch() {
+    local json sha when base=0
+    json="$(gh_api "repos/$github/commits/$branch")" || die "$pkgname: GitHub API request failed for $github@$branch"
+    sha="$(jq -r .sha <<<"$json")"
+    when="$(jq -r .commit.committer.date <<<"$json")"
+    [ -n "$sha" ] && [ "$sha" != null ] || die "$pkgname: no branch $branch in $github"
+    if [ -n "${version_file:-}" ]; then
+        base="$(curl -fsSL "https://raw.githubusercontent.com/$github/$sha/$version_file" | sed -n "$version_sed" | head -n 1)" ||
+            die "$pkgname: could not read $version_file from $github"
+        [ -n "$base" ] || die "$pkgname: version_sed found no version in $version_file"
+    fi
+    VERSION="$base.$(date -u -d "$when" +%Y%m%d%H%M)"
+    TAG="$branch@${sha:0:7}"
+    URL="https://github.com/$github/archive/$sha.tar.gz"
+    ASSET="$pkgname-${sha:0:12}.tar.gz"
 }
 
 fetch() {  # fetch URL FILE (kept in the cache)
@@ -113,6 +134,32 @@ fetch() {  # fetch URL FILE (kept in the cache)
 
 # ---- styles: how a release is laid out on the system ---------------------------------------
 # A style (or a recipe's own do_install) fills $DESTDIR from the downloaded file $SRCFILE.
+
+# cmake: a source tarball built with CMake and Ninja on this host, then `cmake --install`ed into
+# the package. The recipe can set makedepends (Void packages the build needs; missing ones are
+# installed here), configure_args (extra cmake arguments) and make_targets (default: all).
+style_cmake() {
+    local src="$WORKDIR/$pkgname.src" b="$WORKDIR/$pkgname.build" need=() p
+    for p in cmake ninja pkg-config gcc $makedepends; do
+        xbps-query "$p" >/dev/null 2>&1 || need+=("$p")
+    done
+    if [ ${#need[@]} -gt 0 ]; then
+        info "installing build dependencies: ${need[*]}"
+        xbps-install -Sy "${need[@]}" >"$WORKDIR/$pkgname.deps.log" 2>&1 ||
+            { tail -5 "$WORKDIR/$pkgname.deps.log" >&2; die "$pkgname: could not install ${need[*]}"; }
+    fi
+    rm -rf "$src" "$b"
+    mkdir -p "$src"
+    tar -C "$src" --strip-components=1 -xzf "$SRCFILE"
+    info "compiling"
+    cmake -S "$src" -B "$b" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr \
+        -DCMAKE_INSTALL_LIBDIR=lib $configure_args >"$WORKDIR/$pkgname.cmake.log" 2>&1 ||
+        { tail -20 "$WORKDIR/$pkgname.cmake.log" >&2; die "$pkgname: cmake failed"; }
+    ninja -C "$b" $make_targets >"$WORKDIR/$pkgname.ninja.log" 2>&1 ||
+        { tail -20 "$WORKDIR/$pkgname.ninja.log" >&2; die "$pkgname: the build failed"; }
+    DESTDIR="$DESTDIR" cmake --install "$b" >/dev/null || die "$pkgname: cmake --install failed"
+    rm -rf "$src" "$b" "$WORKDIR/$pkgname".*.log
+}
 
 # craft: a Craft App (github.com/storytold) release tarball: bin/, share/{applications,icons,
 # metainfo,mime,doc}. The app goes to /opt/craft/<name>, as in the Ryū OS image; its programs
@@ -169,13 +216,14 @@ auto_depends() {
 build_one() (  # in a subshell, so one recipe's variables never leak into the next
     pkgname='' short_desc='' homepage='' license='' github='' asset='' asset_exclude='' url='' version=''
     style='' depends='' ignore_libs='' revision=1
+    branch='' version_file='' version_sed='' makedepends='' configure_args='' make_targets=''
     . "$HERE/packages/$1/recipe"
     [ "$pkgname" = "$1" ] || die "packages/$1/recipe: pkgname is '$pkgname', not '$1'"
     [ -n "$short_desc" ] || die "$pkgname: short_desc= is missing"
     [ ${#short_desc} -le 80 ] || die "$pkgname: short_desc is longer than 80 characters"
     [ -n "$license" ] || die "$pkgname: license= is missing"
     [ "$style" = craft ] && craft_defaults
-    [ -n "$asset" ] || [ -n "$url" ] || die "$pkgname: asset= (which release file) is missing"
+    [ -n "$asset" ] || [ -n "$url" ] || [ -n "$branch" ] || die "$pkgname: asset= (which release file) is missing"
 
     # A Ryū package named like a Void package would never be installed: Void's always wins.
     [ -z "$(void_lookup pkg "$pkgname")" ] || die "$pkgname: Void already has a package with this name; rename the recipe"
@@ -290,13 +338,26 @@ publish() {
     gh release view "$PUBLISH_TAG" -R "$PUBLISH_REPO" >/dev/null 2>&1 ||
         gh release create "$PUBLISH_TAG" -R "$PUBLISH_REPO" --title "Ryū repository ($ARCH)" \
             --notes "The Ryū OS package repository. xbps reads it from this release's download URL." >/dev/null
-    gh release upload "$PUBLISH_TAG" -R "$PUBLISH_REPO" --clobber "$REPO"/*.xbps "$REPO"/*.sig2 "$REPO/$ARCH-repodata"
-    # Delete release files that are no longer in the repository (replaced versions).
-    local have a
-    have="$(cd "$REPO" && ls)"
-    gh release view "$PUBLISH_TAG" -R "$PUBLISH_REPO" --json assets --jq '.assets[].name' | while read -r a; do
-        grep -qxF "$a" <<<"$have" || gh release delete-asset "$PUBLISH_TAG" "$a" -R "$PUBLISH_REPO" -y
+    # Upload only what is new or changed. A package file never changes under its name (a new
+    # build gets a new version or revision), and its signature is the same for the same key.
+    # Packages and signatures go first and the index last, so the published index never names
+    # a package that is not there yet; files of replaced versions are deleted after that.
+    local remote up=() f n a have
+    remote="$(gh release view "$PUBLISH_TAG" -R "$PUBLISH_REPO" --json assets --jq '.assets[] | "\(.name) \(.size)"')"
+    for f in "$REPO"/*.xbps "$REPO"/*.sig2; do
+        n="${f##*/}"
+        grep -qxF "$n $(stat -c %s "$f")" <<<"$remote" || up+=("$f")
     done
+    if [ ${#up[@]} -gt 0 ]; then
+        info "uploading ${#up[@]} new or changed files"
+        gh release upload "$PUBLISH_TAG" -R "$PUBLISH_REPO" --clobber "${up[@]}"
+    fi
+    gh release upload "$PUBLISH_TAG" -R "$PUBLISH_REPO" --clobber "$REPO/$ARCH-repodata"
+    have="$(cd "$REPO" && ls)"
+    while read -r a _; do
+        [ -n "$a" ] || continue
+        grep -qxF "$a" <<<"$have" || { info "deleting $a"; gh release delete-asset "$PUBLISH_TAG" "$a" -R "$PUBLISH_REPO" -y; }
+    done <<<"$remote"
     info "repository URL: https://github.com/$PUBLISH_REPO/releases/download/$PUBLISH_TAG"
 }
 

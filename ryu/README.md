@@ -1,6 +1,6 @@
 # The Ryū package repository (`ryu/`)
 
-This folder builds the **Ryū package repository**: software that Ryū OS offers on top of Void Linux. It starts with the 19 [Craft Apps](https://github.com/storytold).
+This folder builds the **Ryū package repository**: software that Ryū OS offers on top of Void Linux. It holds the 19 [Craft Apps](https://github.com/storytold) and [Verso](https://github.com/DavidKendig/Verso), the editor.
 
 It lives in **Ryu-Packages**, Ryū OS's fork of [void-packages](https://github.com/void-linux/void-packages). Everything outside `ryu/` is void-packages, kept in step with Void through GitHub's **Sync fork**. Upstream never touches `ryu/`, so syncing doesn't conflict with it. The only other change is one line in the top-level `.gitignore` that lets `ryu/` in. The fork's `srcpkgs/` is the place for xbps-src templates of software built from source.
 
@@ -77,6 +77,8 @@ style=craft
 | `ignore_libs` | Libraries to leave out of that check, for example ones a program only loads when they're present. |
 | `revision` | Starts at 1. Raise it to rebuild the same upstream version after changing the recipe. |
 | `url`, `version` | Pin one file and version instead of following the latest release. |
+| `branch` | For a project without releases: build that branch's newest commit. The version is the project's own, read from `version_file` with the sed expression `version_sed`, plus the commit time (YYYYMMDDHHMM). Every new commit is then an update. |
+| `makedepends`, `configure_args`, `make_targets` | For the `cmake` style: the Void packages the build needs (installed on the build host when missing), extra `cmake` arguments, and the Ninja targets to build. |
 
 **Dependencies are worked out from the programs.** `ryu-repo` reads which shared libraries the package's programs need and leaves out the ones the package ships itself. It then looks each library up in Void's package index, which records the libraries each package provides. For example, `libgtk-3.so.0` maps to `gtk+3` and `libasound.so.2` to `alsa-lib`. A library that no Void package provides stops the build with a message, rather than producing a package that won't start.
 
@@ -87,8 +89,13 @@ style=craft
 * Its license texts and notices go to `/usr/share/licenses/<name>`.
 * The package registers the app's file types when it is installed.
 
+**The `cmake` style** builds a source tarball on the build host and installs it with `cmake --install`, like Verso's recipe:
+* It installs missing build dependencies (`makedepends`).
+* It configures a Release build for `/usr`, builds `make_targets` with Ninja, and installs into the package.
+* Runtime programs the software runs but doesn't link, such as Verso's `git` and `pdftoppm`, go in `depends`.
+
 ### Adding a package
-1. Create `packages/<name>/recipe`. Copy one of the Craft App recipes, or write a `do_install` for another kind of release.
+1. Create `packages/<name>/recipe`. Copy one of the Craft App recipes or Verso's, or write a `do_install` for another kind of release.
 2. Run `ryu-repo build <name>` and fix anything it reports.
 3. Run `ryu-repo publish`.
 
