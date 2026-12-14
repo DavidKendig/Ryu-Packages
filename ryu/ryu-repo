@@ -338,15 +338,27 @@ publish() {
     gh release view "$PUBLISH_TAG" -R "$PUBLISH_REPO" >/dev/null 2>&1 ||
         gh release create "$PUBLISH_TAG" -R "$PUBLISH_REPO" --title "Ryū repository ($ARCH)" \
             --notes "The Ryū OS package repository. xbps reads it from this release's download URL." >/dev/null
-    # Upload only what is new or changed. A package file never changes under its name (a new
-    # build gets a new version or revision), and its signature is the same for the same key.
-    # Packages and signatures go first and the index last, so the published index never names
-    # a package that is not there yet; files of replaced versions are deleted after that.
-    local remote up=() f n a have
-    remote="$(gh release view "$PUBLISH_TAG" -R "$PUBLISH_REPO" --json assets --jq '.assets[] | "\(.name) \(.size)"')"
+    # Upload only what is new or changed, going by GitHub's checksum of each file. Size is not
+    # enough: every signature is 512 bytes, so after a key change the old ones would stay and
+    # xbps would refuse every package. Packages and signatures go first and the index last, so
+    # the published index never names a package that is not there yet; files of replaced
+    # versions are deleted after that.
+    local remote up=() f n a have gone=()
+    remote="$(gh api "repos/$PUBLISH_REPO/releases/tags/$PUBLISH_TAG" --jq '.assets[] | "\(.name) \(.digest)"')"
+    # A published package that has a recipe but was not built here (a new build area, say) would
+    # be deleted below. Only a package whose recipe is gone should disappear.
+    for n in $(recipes); do
+        if grep -qE "^$n-[0-9][^-]*\.xbps " <<<"$remote" && ! ls "$REPO/$n"-[0-9]*."$ARCH".xbps >/dev/null 2>&1; then
+            gone+=("$n")
+        fi
+    done
+    [ ${#gone[@]} -eq 0 ] ||
+        die "published but not built here: ${gone[*]}. Publishing would delete them; run ryu-repo build first"
+    info "comparing with the published files"
     for f in "$REPO"/*.xbps "$REPO"/*.sig2; do
         n="${f##*/}"
-        grep -qxF "$n $(stat -c %s "$f")" <<<"$remote" || up+=("$f")
+        a="$(sha256sum <"$f")"
+        grep -qxF "$n sha256:${a%% *}" <<<"$remote" || up+=("$f")
     done
     if [ ${#up[@]} -gt 0 ]; then
         info "uploading ${#up[@]} new or changed files"

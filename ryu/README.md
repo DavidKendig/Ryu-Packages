@@ -148,6 +148,20 @@ Hosting:
 * **Size:** each release file can be up to 2 GB, and there is no total limit. The 19 Craft Apps come to roughly 1.5 to 2 GB. GitHub Pages would not fit, because it has a 1 GB site limit.
 * **Other hosts:** any static web host works. The repository is just `x86_64-repodata` plus the `.xbps` and `.sig2` files.
 
+### Changing the key
+You only need a new key if the old one is lost or someone else got hold of it.
+
+1. Move the old key file away. `keygen` never replaces an existing key.
+2. Run `./ryu-repo keygen`, and back up the new key.
+3. Run `./ryu-repo index` to sign every package again, then `./ryu-repo publish`. In a new build area, run `./ryu-repo build` instead of `index`.
+4. Commit the new file in `keys/` and rebuild the Ryū OS image, so new installs trust the new key.
+
+Systems that are already installed trust the old key. Until they accept the new one, their package lists stop refreshing, for Void's packages too. On each of them, run this once and answer `Y` after checking the fingerprint:
+
+```sh
+sudo xbps-install -S
+```
+
 ## License
 
 The contents of `ryu/` (the recipes, `ryu-repo` and this documentation) are © 2026 David Kendig, under the [MIT License](LICENSE). The rest of the repository is void-packages, under its own license ([COPYING](../COPYING)). Each package keeps its software's own license. The Craft Apps are MIT OR Apache-2.0, © the ArtCraft Team and contributors, and their license texts are installed with each package.
